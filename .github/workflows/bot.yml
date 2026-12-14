@@ -9,6 +9,10 @@ concurrency:
   group: ctf-bot
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -36,7 +40,13 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           ALLOWED_USER_IDS: ${{ secrets.ALLOWED_USER_IDS }}
+          GEMINI_MODEL: gemini-3.5-flash-lite
           DB_PATH: state/ctf_bot.db
           STATE_DIR: state
           RUN_SECONDS: "540"
-          GEMINI_MODEL: gemini-3.5-flash-lite
+
+      - name: Start next run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run bot.yml --ref ${{ github.ref_name }}
