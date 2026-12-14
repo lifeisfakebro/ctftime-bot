@@ -39,3 +39,4 @@ jobs:
           DB_PATH: state/ctf_bot.db
           STATE_DIR: state
           RUN_SECONDS: "540"
+          GEMINI_MODEL: gemini-3.5-flash-lite
