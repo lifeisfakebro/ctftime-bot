@@ -41,7 +41,7 @@ load_dotenv()
 # ----------------------------------------------------------------------------
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "").strip()  # empty = auto-pick a working Flash model
 AGENT_LANGUAGE = os.getenv("AGENT_LANGUAGE", "Arabic")
 TZ = ZoneInfo(os.getenv("TIMEZONE", "Asia/Baghdad"))
 TZ_LABEL = os.getenv("TIMEZONE_LABEL", "Iraq time")
@@ -281,21 +281,64 @@ def main_menu() -> tuple[str, Markup]:
 # ----------------------------------------------------------------------------
 # Gemini agent (Google AI Studio, free tier)
 # ----------------------------------------------------------------------------
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+_model: dict = {"name": ""}
+
+
+async def pick_model(force: bool = False) -> str:
+    """Use GEMINI_MODEL if set, otherwise ask the API which Flash models this key can use."""
+    if GEMINI_MODEL:
+        return GEMINI_MODEL
+    if _model["name"] and not force:
+        return _model["name"]
+    name = "gemini-flash-latest"
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            r = await c.get(f"{GEMINI_BASE}/models", params={"pageSize": 200}, headers={"x-goog-api-key": GEMINI_KEY})
+        bad = ("image", "tts", "live", "audio", "embedding", "robotics", "omni", "imagen", "veo", "lyria", "native", "computer", "gemma", "learnlm")
+        best, best_key = None, None
+        for m in r.json().get("models", []):
+            n = m["name"].removeprefix("models/")
+            if "generateContent" not in m.get("supportedGenerationMethods", []):
+                continue
+            if "flash" not in n or any(x in n for x in bad):
+                continue
+            v = re.search(r"gemini-(\d+(?:\.\d+)?)", n)
+            key = (float(v.group(1)) if v else 0.0, "preview" not in n, "lite" not in n)
+            if best_key is None or key > best_key:
+                best, best_key = n, key
+        if best:
+            name = best
+    except Exception:
+        log.exception("Could not list Gemini models")
+    _model["name"] = name
+    log.info("Using Gemini model: %s", name)
+    return name
+
+
 async def gemini(prompt: str, system: str | None = None) -> str:
     if not GEMINI_KEY:
-        return "🤖 The AI agent is off. Add GEMINI_API_KEY to your .env file (free from Google AI Studio)."
+        return "🤖 The AI agent is off. Add GEMINI_API_KEY to your secrets (free from Google AI Studio)."
     body: dict = {"contents": [{"role": "user", "parts": [{"text": prompt}]}]}
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     try:
-        async with httpx.AsyncClient(timeout=90) as c:
-            r = await c.post(url, headers={"x-goog-api-key": GEMINI_KEY}, json=body)
+        for attempt in (1, 2):
+            model = await pick_model(force=attempt == 2)
+            async with httpx.AsyncClient(timeout=90) as c:
+                r = await c.post(f"{GEMINI_BASE}/models/{model}:generateContent", headers={"x-goog-api-key": GEMINI_KEY}, json=body)
+            if r.status_code == 404 and attempt == 1 and not GEMINI_MODEL:
+                continue  # model gone -> re-detect and retry once
+            break
         if r.status_code != 200:
             log.warning("Gemini %s: %s", r.status_code, r.text[:300])
             if r.status_code == 429:
                 return "🤖 Gemini free-tier limit reached. Try again in a minute."
-            return f"🤖 Gemini error ({r.status_code})."
+            try:
+                detail = r.json()["error"]["message"][:200]
+            except Exception:
+                detail = ""
+            return f"🤖 Gemini error ({r.status_code}) using model {model}. {detail}"
         parts = r.json()["candidates"][0]["content"]["parts"]
         return "".join(p.get("text", "") for p in parts).strip() or "🤖 (empty answer)"
     except Exception:
